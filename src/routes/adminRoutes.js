@@ -1,45 +1,25 @@
 import express from "express";
-import { PrismaClient } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import { authenticate } from "../middleware/auth.js";
+import { requireAdmin } from "../middleware/adminMiddleware.js";
+import { prisma } from "../lib/prisma.js";
 
 const router = express.Router();
-const prisma = new PrismaClient();
 
-// Middleware to verify admin access
-const verifyAdmin = async (req, res, next) => {
-  try {
-    // For now, we'll use a header (you can replace with JWT later)
-    const adminEmail = req.headers['x-admin-email'] || req.body.adminEmail;
-    
-    if (!adminEmail) {
-      return res.status(401).json({ 
-        success: false, 
-        message: "Admin email required. Please provide x-admin-email header." 
-      });
-    }
-    
-    const user = await prisma.user.findUnique({
-      where: { email: adminEmail },
-      include: { admin: true }
-    });
-    
-    if (!user || user.role !== 'ADMIN') {
-      return res.status(403).json({ 
-        success: false, 
-        message: "Access denied. Admin privileges required." 
-      });
-    }
-    
-    req.admin = user;
-    req.adminId = user.admin.id;
-    next();
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
+router.use(authenticate, requireAdmin);
+
+const stripPasswords = (value) => {
+  if (Array.isArray(value)) return value.map(stripPasswords);
+  if (!value || typeof value !== 'object' || value instanceof Date) return value;
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== 'password')
+      .map(([key, childValue]) => [key, stripPasswords(childValue)])
+  );
 };
 
 // ==================== DASHBOARD STATISTICS ====================
-router.get("/stats", verifyAdmin, async (req, res) => {
+router.get("/stats", async (req, res) => {
   try {
     const [
       totalUsers,
@@ -116,7 +96,7 @@ router.get("/stats", verifyAdmin, async (req, res) => {
 
 // ==================== USER MANAGEMENT ====================
 // Get all users with filters
-router.get("/users", verifyAdmin, async (req, res) => {
+router.get("/users", async (req, res) => {
   try {
     const { role, isActive, page = 1, limit = 20, search } = req.query;
     
@@ -152,7 +132,7 @@ router.get("/users", verifyAdmin, async (req, res) => {
     
     res.json({
       success: true,
-      data: users,
+      data: stripPasswords(users),
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -167,7 +147,7 @@ router.get("/users", verifyAdmin, async (req, res) => {
 });
 
 // Get single user details
-router.get("/users/:id", verifyAdmin, async (req, res) => {
+router.get("/users/:id", async (req, res) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.params.id },
@@ -199,7 +179,7 @@ router.get("/users/:id", verifyAdmin, async (req, res) => {
       return res.status(404).json({ success: false, message: "User not found" });
     }
     
-    res.json({ success: true, data: user });
+    res.json({ success: true, data: stripPasswords(user) });
   } catch (error) {
     console.error('User detail error:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -207,7 +187,7 @@ router.get("/users/:id", verifyAdmin, async (req, res) => {
 });
 
 // Update user status (activate/deactivate)
-router.patch("/users/:id/toggle-status", verifyAdmin, async (req, res) => {
+router.patch("/users/:id/toggle-status", async (req, res) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.params.id }
@@ -241,7 +221,7 @@ router.patch("/users/:id/toggle-status", verifyAdmin, async (req, res) => {
     res.json({
       success: true,
       message: `User ${updatedUser.isActive ? 'activated' : 'deactivated'} successfully`,
-      data: updatedUser
+      data: stripPasswords(updatedUser)
     });
   } catch (error) {
     console.error('Toggle status error:', error);
@@ -250,7 +230,7 @@ router.patch("/users/:id/toggle-status", verifyAdmin, async (req, res) => {
 });
 
 // Delete user
-router.delete("/users/:id", verifyAdmin, async (req, res) => {
+router.delete("/users/:id", async (req, res) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.params.id },
@@ -297,7 +277,7 @@ router.delete("/users/:id", verifyAdmin, async (req, res) => {
 
 // ==================== SERVICE MANAGEMENT ====================
 // Get all services
-router.get("/services", verifyAdmin, async (req, res) => {
+router.get("/services", async (req, res) => {
   try {
     const { category, isActive, page = 1, limit = 20 } = req.query;
     
@@ -347,7 +327,7 @@ router.get("/services", verifyAdmin, async (req, res) => {
 });
 
 // Update service status
-router.patch("/services/:id/toggle-status", verifyAdmin, async (req, res) => {
+router.patch("/services/:id/toggle-status", async (req, res) => {
   try {
     const service = await prisma.service.findUnique({
       where: { id: req.params.id },
@@ -397,7 +377,7 @@ router.patch("/services/:id/toggle-status", verifyAdmin, async (req, res) => {
 
 // ==================== BOOKING MANAGEMENT ====================
 // Get all bookings
-router.get("/bookings", verifyAdmin, async (req, res) => {
+router.get("/bookings", async (req, res) => {
   try {
     const { status, page = 1, limit = 20 } = req.query;
     
@@ -454,7 +434,7 @@ router.get("/bookings", verifyAdmin, async (req, res) => {
 });
 
 // Update booking status
-router.patch("/bookings/:id/status", verifyAdmin, async (req, res) => {
+router.patch("/bookings/:id/status", async (req, res) => {
   try {
     const { status } = req.body;
     const validStatuses = ['PENDING', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'REJECTED'];
@@ -508,7 +488,7 @@ router.patch("/bookings/:id/status", verifyAdmin, async (req, res) => {
     res.json({ 
       success: true, 
       message: `Booking status updated to ${status}`,
-      data: updatedBooking 
+      data: stripPasswords(updatedBooking) 
     });
   } catch (error) {
     console.error('Update booking error:', error);
@@ -517,7 +497,7 @@ router.patch("/bookings/:id/status", verifyAdmin, async (req, res) => {
 });
 
 // ==================== AUDIT LOGS ====================
-router.get("/audit-logs", verifyAdmin, async (req, res) => {
+router.get("/audit-logs", async (req, res) => {
   try {
     const { entityType, action, page = 1, limit = 50 } = req.query;
     
@@ -563,7 +543,7 @@ router.get("/audit-logs", verifyAdmin, async (req, res) => {
 });
 
 // Get audit log summary (grouped by action)
-router.get("/audit-logs/summary", verifyAdmin, async (req, res) => {
+router.get("/audit-logs/summary", async (req, res) => {
   try {
     const actions = await prisma.auditLog.groupBy({
       by: ['action', 'entityType'],
@@ -588,7 +568,7 @@ router.get("/audit-logs/summary", verifyAdmin, async (req, res) => {
 });
 
 // ==================== ARTISAN VERIFICATION ====================
-router.patch("/artisans/:id/verify", verifyAdmin, async (req, res) => {
+router.patch("/artisans/:id/verify", async (req, res) => {
   try {
     const artisan = await prisma.artisan.findUnique({
       where: { id: req.params.id },
@@ -631,7 +611,7 @@ router.patch("/artisans/:id/verify", verifyAdmin, async (req, res) => {
     res.json({ 
       success: true, 
       message: "Artisan verified successfully", 
-      data: updatedArtisan 
+      data: stripPasswords(updatedArtisan) 
     });
   } catch (error) {
     console.error('Verify artisan error:', error);
@@ -640,7 +620,7 @@ router.patch("/artisans/:id/verify", verifyAdmin, async (req, res) => {
 });
 
 // Get all artisans (for admin management)
-router.get("/artisans", verifyAdmin, async (req, res) => {
+router.get("/artisans", async (req, res) => {
   try {
     const { isVerified, isAvailable, page = 1, limit = 20 } = req.query;
     

@@ -9,6 +9,14 @@ import emailVerificationService from '../services/emailVerificationService.js';
 export const register = async (req, res) => {
   try {
     const { email, password, phoneNumber, fullName, role = 'CUSTOMER' } = req.body;
+    const allowedSelfSignupRoles = ['CUSTOMER', 'ARTISAN'];
+
+    if (!allowedSelfSignupRoles.includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid signup role'
+      });
+    }
     
     // Check if user already exists
     const existingUser = await prisma.user.findUnique({
@@ -25,40 +33,45 @@ export const register = async (req, res) => {
     // Hash password
     const hashedPassword = await hashPassword(password);
     
-    // Create user (isVerified defaults to false)
-    const newUser = await prisma.user.create({
-      data: {
-        email,
-        password: hashedPassword,
-        phoneNumber,
-        role,
-        isActive: true,
-        isVerified: false
+    const displayName = fullName || email.split('@')[0];
+
+    // Create user and profile atomically.
+    const newUser = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          email,
+          password: hashedPassword,
+          phoneNumber,
+          role,
+          isActive: true,
+          isVerified: false
+        }
+      });
+
+      if (role === 'CUSTOMER') {
+        await tx.customer.create({
+          data: {
+            userId: user.id,
+            fullName: displayName
+          }
+        });
+      } else {
+        await tx.artisan.create({
+          data: {
+            userId: user.id,
+            businessName: displayName
+          }
+        });
       }
+
+      return user;
     });
-    
-    // Create profile based on role
-    if (role === 'CUSTOMER') {
-      await prisma.customer.create({
-        data: {
-          userId: newUser.id,
-          fullName: fullName || email.split('@')[0]
-        }
-      });
-    } else if (role === 'ARTISAN') {
-      await prisma.artisan.create({
-        data: {
-          userId: newUser.id,
-          businessName: fullName || email.split('@')[0]
-        }
-      });
-    }
     
     // Generate email verification token
     const verificationToken = await emailVerificationService.generateVerificationToken(newUser.id);
     
     // Send verification email
-    await emailService.sendVerificationEmail(email, verificationToken, fullName || email.split('@')[0]);
+    await emailService.sendVerificationEmail(email, verificationToken, displayName);
     
     // Remove password from response
     const { password: _, ...userWithoutPassword } = newUser;
@@ -94,6 +107,13 @@ export const login = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password'
+      });
+    }
+
+    if (!user.isActive) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been deactivated'
       });
     }
     

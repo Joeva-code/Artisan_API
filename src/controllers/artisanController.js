@@ -67,11 +67,124 @@ export const getArtisanById = async (req, res) => {
   }
 };
 
+// Get artisan availability for a specific date
+export const getArtisanAvailability = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { date, serviceId } = req.query;
+
+    if (!date) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date query parameter is required'
+      });
+    }
+
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    if (!datePattern.test(date)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Date must be in YYYY-MM-DD format'
+      });
+    }
+
+    const artisan = await prisma.artisan.findUnique({
+      where: { id },
+      include: {
+        services: {
+          where: serviceId ? { id: serviceId, isActive: true } : { isActive: true }
+        }
+      }
+    });
+
+    if (!artisan) {
+      return res.status(404).json({
+        success: false,
+        message: 'Artisan not found'
+      });
+    }
+
+    if (serviceId && artisan.services.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Active service not found for this artisan'
+      });
+    }
+
+    const serviceDuration = artisan.services[0]?.duration || 60;
+    const openingHour = 9;
+    const closingHour = 17;
+    const [year, month, day] = date.split('-').map(Number);
+    const dayStart = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+    const dayEnd = new Date(Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0));
+
+    const bookings = await prisma.booking.findMany({
+      where: {
+        artisanId: id,
+        scheduledDate: {
+          gte: dayStart,
+          lt: dayEnd
+        },
+        status: {
+          in: ['PENDING', 'CONFIRMED', 'IN_PROGRESS']
+        }
+      },
+      include: {
+        service: {
+          select: {
+            duration: true
+          }
+        }
+      }
+    });
+
+    const busyWindows = bookings.map((booking) => {
+      const start = booking.scheduledDate;
+      const duration = booking.service?.duration || 60;
+      const end = new Date(start.getTime() + duration * 60 * 1000);
+
+      return { start, end };
+    });
+
+    const slots = [];
+
+    for (let hour = openingHour; hour < closingHour; hour += 1) {
+      const slotStart = new Date(Date.UTC(year, month - 1, day, hour, 0, 0, 0));
+      const slotEnd = new Date(slotStart.getTime() + serviceDuration * 60 * 1000);
+      const closesAt = new Date(Date.UTC(year, month - 1, day, closingHour, 0, 0, 0));
+
+      if (slotEnd > closesAt) continue;
+
+      const isBusy = busyWindows.some(({ start, end }) => slotStart < end && slotEnd > start);
+      if (!isBusy) {
+        slots.push(`${String(hour).padStart(2, '0')}:00`);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      data: {
+        artisanId: artisan.id,
+        date,
+        available: artisan.isAvailable && slots.length > 0,
+        serviceId: serviceId || null,
+        serviceDuration,
+        slots: artisan.isAvailable ? slots : []
+      }
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching artisan availability',
+      error: error.message
+    });
+  }
+};
+
 // Create artisan profile
 export const createArtisan = async (req, res) => {
   try {
     const {
-      userId,
       businessName,
       businessLogo,
       description,
@@ -82,6 +195,7 @@ export const createArtisan = async (req, res) => {
       locationLat,
       locationLng
     } = req.body;
+    const userId = req.user.id;
     
     const user = await prisma.user.findUnique({
       where: { id: userId }

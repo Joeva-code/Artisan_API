@@ -45,6 +45,70 @@ export const createBooking = async (req, res) => {
         message: 'Artisan is currently not available'
       });
     }
+
+    const requestedStart = new Date(scheduledDate);
+    if (Number.isNaN(requestedStart.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid scheduled date'
+      });
+    }
+
+    const requestedDuration = service.duration || 60;
+    const requestedEnd = new Date(requestedStart.getTime() + requestedDuration * 60 * 1000);
+    const dayStart = new Date(Date.UTC(
+      requestedStart.getUTCFullYear(),
+      requestedStart.getUTCMonth(),
+      requestedStart.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    ));
+    const dayEnd = new Date(Date.UTC(
+      requestedStart.getUTCFullYear(),
+      requestedStart.getUTCMonth(),
+      requestedStart.getUTCDate() + 1,
+      0,
+      0,
+      0,
+      0
+    ));
+
+    const sameDayBookings = await prisma.booking.findMany({
+      where: {
+        artisanId: service.artisanId,
+        scheduledDate: {
+          gte: dayStart,
+          lt: dayEnd
+        },
+        status: {
+          in: ['PENDING', 'CONFIRMED', 'IN_PROGRESS']
+        }
+      },
+      include: {
+        service: {
+          select: {
+            duration: true
+          }
+        }
+      }
+    });
+
+    const hasConflict = sameDayBookings.some((booking) => {
+      const existingStart = booking.scheduledDate;
+      const existingDuration = booking.service?.duration || 60;
+      const existingEnd = new Date(existingStart.getTime() + existingDuration * 60 * 1000);
+
+      return requestedStart < existingEnd && requestedEnd > existingStart;
+    });
+
+    if (hasConflict) {
+      return res.status(409).json({
+        success: false,
+        message: 'This time slot is already booked'
+      });
+    }
     
     // Create booking
     const booking = await prisma.booking.create({
@@ -52,7 +116,7 @@ export const createBooking = async (req, res) => {
         customerId: customer.id,
         serviceId: service.id,
         artisanId: service.artisanId,
-        scheduledDate: new Date(scheduledDate),
+        scheduledDate: requestedStart,
         notes,
         totalPrice: service.price,
         status: 'PENDING'
@@ -206,6 +270,76 @@ export const getArtisanBookings = async (req, res) => {
   }
 };
 
+// Get single booking details for the customer, artisan, or admin
+export const getBookingById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user.id;
+    const userRole = req.user.role;
+
+    const booking = await prisma.booking.findUnique({
+      where: { id },
+      include: {
+        service: true,
+        customer: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                email: true,
+                phoneNumber: true
+              }
+            }
+          }
+        },
+        artisan: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                email: true,
+                phoneNumber: true
+              }
+            }
+          }
+        },
+        review: true
+      }
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: 'Booking not found'
+      });
+    }
+
+    const canView =
+      userRole === 'ADMIN' ||
+      booking.customer.userId === userId ||
+      booking.artisan.userId === userId;
+
+    if (!canView) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to view this booking'
+      });
+    }
+
+    res.json({
+      success: true,
+      data: booking
+    });
+  } catch (error) {
+    console.error('Get booking error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching booking',
+      error: error.message
+    });
+  }
+};
+
 // Update booking status (Artisan only)
 export const updateBookingStatus = async (req, res) => {
   try {
@@ -251,6 +385,22 @@ export const updateBookingStatus = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'Booking not found or you do not have permission'
+      });
+    }
+
+    const allowedTransitions = {
+      PENDING: ['CONFIRMED', 'REJECTED', 'CANCELLED'],
+      CONFIRMED: ['IN_PROGRESS', 'CANCELLED'],
+      IN_PROGRESS: ['COMPLETED'],
+      COMPLETED: [],
+      CANCELLED: [],
+      REJECTED: []
+    };
+
+    if (!allowedTransitions[booking.status].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot change booking status from ${booking.status} to ${status}`
       });
     }
     

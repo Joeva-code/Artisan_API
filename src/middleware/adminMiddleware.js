@@ -3,16 +3,21 @@ import { prisma } from '../lib/prisma.js';
 export const requireAdmin = async (req, res, next) => {
   try {
     const admin = await prisma.admin.findUnique({
-      where: { userId: req.user.id }
+      where: { userId: req.user.id },
+      include: {
+        user: true
+      }
     });
     
-    if (!admin) {
+    if (!admin || admin.user.role !== 'ADMIN') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. Admin privileges required.'
       });
     }
     
+    req.admin = admin.user;
+    req.adminId = admin.id;
     req.user.admin = admin;
     next();
   } catch (error) {
